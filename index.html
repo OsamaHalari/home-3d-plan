@@ -57,11 +57,12 @@
   <button id="p-back">Back to full view</button>
 </div>
 <div id="hint">Drag to orbit &middot; scroll or pinch to zoom &middot; click a room</div>
-<div id="note">Concept 3D model built from the architect's ground-floor plan. Room sizes are from the plan; colours, materials and furniture are placeholders.</div>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/controls/OrbitControls.js":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js"}}</script>
+<div id="note">Concept 3D model built from the architect's ground-floor plan. Room sizes are from the plan; flooring and furniture are generic CC0 models (Poly Haven), not the actual finishes or furniture.</div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/controls/OrbitControls.js":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js","three/addons/loaders/GLTFLoader.js":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js"}}</script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 // ---- Plan data (feet). Origin: north-west corner of the building. x east, z south.
 const WALL_T = 0.5, H = 10, HALL_H = 19, PARAPET = 3;
@@ -184,9 +185,21 @@ wall(7.5,D,W,D,HALL_H,wallMat2);                 // hall south tall (front wall,
 const pickables = [];
 const floorsByLevel = {ground:new THREE.Group(), terrace:new THREE.Group()};
 scene.add(floorsByLevel.ground, floorsByLevel.terrace);
+const texLoader = new THREE.TextureLoader();
+const floorTex = {wood: texLoader.load('assets/floor_wood.jpg'), tile: texLoader.load('assets/floor_tile.jpg')};
+Object.values(floorTex).forEach(t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping; t.colorSpace=THREE.SRGBColorSpace;});
+const TILE_ROOMS = ['bath1','bath2','bath3','kitchen','utility'];
 function roomFloor(r, y=0.02, group=floorsByLevel.ground){
-  const m = new THREE.Mesh(new THREE.BoxGeometry(r.w, 0.08, r.d),
-    new THREE.MeshLambertMaterial({color:r.color, emissive:r.color, emissiveIntensity:0.3}));
+  let mat;
+  if(r.color && (TILE_ROOMS.includes(r.id) || (!String(r.id).match(/garden|lawn|porch|parking/) && group===floorsByLevel.ground))){
+    const base = TILE_ROOMS.includes(r.id) ? floorTex.tile : floorTex.wood;
+    const t = base.clone(); t.needsUpdate = true; t.repeat.set(r.w/8, r.d/8);
+    const tint = new THREE.Color(r.color).lerp(new THREE.Color(0xffffff), TILE_ROOMS.includes(r.id) ? 0.88 : 0.85);
+    mat = new THREE.MeshLambertMaterial({map:t, color:tint});
+  } else {
+    mat = new THREE.MeshLambertMaterial({color:r.color, emissive:r.color, emissiveIntensity:0.3});
+  }
+  const m = new THREE.Mesh(new THREE.BoxGeometry(r.w, 0.08, r.d), mat);
   m.position.set(cx(r), y, cz(r));
   m.receiveShadow = true;
   m.userData.room = r;
@@ -224,24 +237,58 @@ for(let i=0;i<16;i++){
 }
 scene.add(stair);
 
-// ---- Simple placeholder furniture (boxes)
+// ---- Furniture: CC0 models from Poly Haven (polyhaven.com), optimized to small GLBs
 const furn = new THREE.Group(); scene.add(furn);
-const wood = new THREE.MeshLambertMaterial({color:0xc09a68});
-const fabric = new THREE.MeshLambertMaterial({color:0x86a8cf});
 const white = new THREE.MeshLambertMaterial({color:0xf2f2f2});
 function f(w,h,d,mat,x,z,ry=0){ const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
   m.position.set(x,h/2+0.06,z); m.rotation.y=ry; m.castShadow=m.receiveShadow=true; furn.add(m); }
-f(5,1.6,6.5,fabric, 4, 14);          // bed 1
-f(5,1.6,6.5,fabric, 19, 14);         // bed 2
-f(4.5,1.6,6,fabric, 20, 37);         // guest bed
-f(6,2.6,1.4,white, 1.6, 23.6);       // kitchen counter
-f(4,2.6,1.4,white, 1.6, 30.6);
-f(5,2.2,2.6,wood, 7, 36.9);          // dining table
-f(2.2,2.6,6.5,fabric, 10.5, 46);     // hall sofa 1
-f(2.2,2.6,6.5,fabric, 21.5, 46);     // hall sofa 2
-f(4.5,1.3,2.2,wood, 16, 49.5);       // hall coffee table
 f(1.5,1.5,2,white, 1.2, 2.2);        // WC 1
 f(1.5,1.5,2,white, 23.2, 2.2);       // WC 2
+
+const gltf = new GLTFLoader();
+function placeModel(url, x, z, len, ry=0, heightMax=0, mattress=false){
+  gltf.load(url, g=>{
+    const inner = g.scene;
+    const bb = new THREE.Box3().setFromObject(inner);
+    const size = bb.getSize(new THREE.Vector3());
+    let sc = len / Math.max(size.x, size.z);
+    if(heightMax && size.y*sc > heightMax) sc = heightMax / size.y;
+    inner.scale.setScalar(sc);
+    const bb2 = new THREE.Box3().setFromObject(inner);
+    const c = bb2.getCenter(new THREE.Vector3());
+    inner.position.set(-c.x, -bb2.min.y, -c.z);
+    inner.traverse(o=>{ if(o.isMesh){ o.castShadow = o.receiveShadow = true; } });
+    const wrap = new THREE.Group();
+    if(mattress){
+      const mw = (bb2.max.x-bb2.min.x)*0.88, md = (bb2.max.z-bb2.min.z)*0.9;
+      const mat1 = new THREE.Mesh(new THREE.BoxGeometry(mw, 0.55, md), new THREE.MeshLambertMaterial({color:0xf3efe4}));
+      mat1.position.set(0, bb2.min.y + 1.0, 0);
+      mat1.castShadow = mat1.receiveShadow = true;
+      wrap.add(mat1);
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(mw*0.42, 0.3, md*0.55), new THREE.MeshLambertMaterial({color:0xffffff}));
+      pil.position.set(0, bb2.min.y + 1.42, -md*0.26);
+      pil.castShadow = true;
+      wrap.add(pil);
+    }
+    wrap.add(inner);
+    wrap.rotation.y = ry;
+    wrap.position.set(x, 0.06, z);
+    furn.add(wrap);
+  });
+}
+placeModel('assets/old_bed_frame.glb',        4.5,  13,   6.5, Math.PI, 0, true); // bed 1
+placeModel('assets/old_bed_frame.glb',        19,   13,   6.5, Math.PI, 0, true); // bed 2
+placeModel('assets/old_bed_frame.glb',        20,   37,   6.2, Math.PI, 0, true); // guest bed
+placeModel('assets/modern_wooden_cabinet.glb', 2.2, 24,   6.0, Math.PI/2, 3.2); // kitchen counter
+placeModel('assets/modern_wooden_cabinet.glb', 2.2, 30.2, 5.0, Math.PI/2, 3.2); // kitchen counter 2
+placeModel('assets/dining_table.glb',         7,    36.9, 5.0);                 // dining table
+placeModel('assets/dining_chair_02.glb',      5.6,  35.2, 1.6);                 // chairs
+placeModel('assets/dining_chair_02.glb',      8.4,  35.2, 1.6);
+placeModel('assets/dining_chair_02.glb',      5.6,  38.7, 1.6, Math.PI);
+placeModel('assets/dining_chair_02.glb',      8.4,  38.7, 1.6, Math.PI);
+placeModel('assets/Sofa_01.glb',              10.5, 46,   6.5, Math.PI/2);      // hall sofa 1 (faces east)
+placeModel('assets/Sofa_01.glb',              21.5, 46,   6.5, -Math.PI/2);     // hall sofa 2 (faces west)
+placeModel('assets/CoffeeTable_01.glb',       16,   49.5, 4.0, 0, 1.6);         // hall coffee table
 
 // ---- Room labels (sprites)
 function label(text, x, y, z, scale=1){
